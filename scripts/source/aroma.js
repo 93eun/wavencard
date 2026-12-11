@@ -777,10 +777,38 @@ const randomIndex = length => {
     return values[0] % length;
 };
 
+const FREE_DRAW_KEY = "waven_free_draw_days";
+const FREE_DRAW_MONTHLY_LIMIT = 3;
+const PAID_DRAW_URL = "";
+const taipeiDate = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit"
+});
+
+function freeDrawQuota(now = new Date(), claim = false) {
+    const today = taipeiDate.format(now);
+    const month = today.slice(0, 7);
+    try {
+        const dates = JSON.parse(localStorage.getItem(FREE_DRAW_KEY) ?? "[]");
+        const days = [...new Set(dates.filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && date.startsWith(month)))];
+        const usedToday = days.includes(today);
+        const remaining = Math.max(0, FREE_DRAW_MONTHLY_LIMIT - days.length);
+        if (claim && !usedToday && remaining > 0) {
+            localStorage.setItem(FREE_DRAW_KEY, JSON.stringify([...days, today]));
+            return { usedToday: true, remaining: remaining - 1, claimed: true };
+        }
+        return { usedToday, remaining };
+    } catch {
+        return { unavailable: true };
+    }
+}
+
 function App() {
     const [cards, setCards] = useState([]), [cur, setCur] = useState(null), [draw, setDraw] = useState(false);
     const [shw, setShw] = useState(false), [step, setStep] = useState(""), [lt, setLt] = useState(false);
     const [hist, setHist] = useState([]), [openH, setOpenH] = useState(false), [cp, setCp] = useState(false);
+    const [quota, setQuota] = useState(() => freeDrawQuota());
+    const canDraw = !quota.unavailable && !quota.usedToday && quota.remaining > 0;
+    const startingDraw = useRef(false);
     const tRef = useRef([]);
     const clr = () => {
         tRef.current.forEach(clearTimeout);
@@ -806,10 +834,31 @@ function App() {
             const s = localStorage.getItem("waven_h");
             if (s) setHist(JSON.parse(s));
         } catch (e) {}
-        return clr;
+        const refreshQuota = () => setQuota(freeDrawQuota());
+        const refreshTimer = setInterval(refreshQuota, 1000 * 60);
+        window.addEventListener("storage", refreshQuota);
+        window.addEventListener("focus", refreshQuota);
+        return () => {
+            clearInterval(refreshTimer);
+            window.removeEventListener("storage", refreshQuota);
+            window.removeEventListener("focus", refreshQuota);
+            clr();
+        };
     }), []);
-    const pick = i => {
-        if (draw || !cards[i]) return;
+    const pick = async i => {
+        if (startingDraw.current || draw || !cards[i]) return;
+        startingDraw.current = true;
+        let result;
+        try {
+            const claim = () => freeDrawQuota(new Date(), true);
+            result = navigator.locks ? await navigator.locks.request(FREE_DRAW_KEY, claim) : claim();
+        } catch {
+            result = { unavailable: true };
+        } finally {
+            startingDraw.current = false;
+        }
+        setQuota(result);
+        if (!result.claimed) return;
         clr();
         setDraw(true);
         setCur(null);
@@ -908,8 +957,23 @@ function App() {
     }, "\u4eca\u65e5\u690d\u7269\u9999\u6c23\u6307\u5f15"), React.createElement(Divider, {
         c: `w-56 h-5 mx-auto ${lt ? "text-amber-800/55" : "text-amber-400/65"}`
     })), React.createElement("p", {
+        className: "text-xs leading-relaxed opacity-80",
+        role: "status"
+    }, "每日免費 1 次，每月最多免費 3 次（台灣時間）",
+    !quota.unavailable && React.createElement(React.Fragment, null, React.createElement("br"),
+        "本月剩餘 ", quota.remaining, " 次免費抽牌")),
+    !canDraw && React.createElement("div", {
+        className: "rounded-2xl border border-amber-500/30 px-5 py-4 text-sm leading-loose"
+    }, quota.unavailable ? "目前無法讀取或儲存抽牌額度，請確認瀏覽器允許此網站儲存資料。"
+        : quota.remaining === 0 ? "本月免費額度已用完，下個月 1 日恢復免費抽牌。"
+        : "今天的免費額度已用完，明天可再免費抽牌。",
+    !quota.unavailable && (PAID_DRAW_URL ? React.createElement("a", {
+        href: PAID_DRAW_URL,
+        className: "block mt-2 underline underline-offset-4"
+    }, "前往綠界付款") : React.createElement("p", { className: "mt-2 text-xs" }, "付費加抽尚未開放。"))),
+    canDraw && React.createElement("p", {
         className: `poetic text-[13.5px] ${lt ? "text-stone-600" : "text-amber-100/75"}`
-    }, "\u8acb\u9589\u4e0a\u96d9\u773c\uff0c\u505a\u4e09\u6b21\u6df1\u9577\u800c\u7de9\u6162\u7684\u547c\u5438\n\u60f3\u50cf\u8d70\u9032\u7030\u6f2b\u82ac\u82b3\u7684\u82b1\u623f\uff0c\u6191\u76f4\u89ba\u8f15\u89f8\u4e00\u5f35\u756b\u724c"), React.createElement("div", {
+    }, "\u8acb\u9589\u4e0a\u96d9\u773c\uff0c\u505a\u4e09\u6b21\u6df1\u9577\u800c\u7de9\u6162\u7684\u547c\u5438\n\u60f3\u50cf\u8d70\u9032\u7030\u6f2b\u82ac\u82b3\u7684\u82b1\u623f\uff0c\u6191\u76f4\u89ba\u8f15\u89f8\u4e00\u5f35\u756b\u724c"), canDraw && React.createElement("div", {
         className: "grid grid-cols-3 gap-3.5 pt-3 pb-4 px-1 w-full"
     }, [ "sun", "moon", "star" ].map(((t, i) => React.createElement("button", {
         key: t,
@@ -1012,7 +1076,7 @@ function App() {
     }, React.createElement("span", null, cp ? "\u5df2\u6536\u5165\u526a\u8cbc\u7c3f" : "\u73cd\u85cf\u4eca\u65e5\u9999\u7c64")), React.createElement("button", {
         onClick: init,
         className: `flex items-center justify-center gap-2 py-3 px-4 rounded-full border text-xs tracking-[0.15em] ${lt ? "bg-stone-800 border-stone-800 text-stone-50" : "bg-amber-900/30 border-amber-400/45 text-amber-100"}`
-    }, React.createElement("span", null, "\u91cd\u65b0\u6d17\u724c"))), React.createElement("a", {
+    }, React.createElement("span", null, "返回抽牌頁"))), React.createElement("a", {
         href: "./index.html",
         className: `flex items-center justify-center min-h-[44px] py-3 px-5 rounded-full border text-xs tracking-[0.15em] transition-colors ${lt ? "border-amber-800/30 text-stone-800 hover:bg-amber-50" : "border-amber-500/35 text-amber-200 hover:bg-amber-900/30"}`
     }, "\u2190 \u56de\u5230\u9996\u9801"), React.createElement("a", {
